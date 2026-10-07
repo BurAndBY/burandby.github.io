@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>GUI Scale Calculator</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      background: #000;
+      color: #fff;
+      font-family: 'JetBrains Mono', monospace;
+      display: grid;
+      place-items: center;
+      padding: clamp(1rem, 3vw, 2rem);
+      line-height: 1.5;
+    }
+
+    .calculator {
+      width: min(100%, 32rem);
+      background: #000;
+      color: #fff;
+      border: 1px solid #333;
+      border-radius: 24px;
+      padding: clamp(1.5rem, 4vw, 2rem);
+      display: grid;
+      gap: clamp(1.25rem, 3vw, 1.5rem);
+    }
+
+    h1 {
+      font-size: clamp(1.25rem, 4vw, 1.5rem);
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .field-group {
+      display: grid;
+      gap: clamp(0.75rem, 2vw, 1rem);
+    }
+
+    .field {
+      display: grid;
+      gap: 0.5rem;
+    }
+
+    label {
+      font-size: clamp(0.8125rem, 2vw, 0.875rem);
+      font-weight: 500;
+      color: #999;
+      letter-spacing: -0.01em;
+    }
+
+    input, select {
+      width: 100%;
+      background: #111;
+      color: #fff;
+      border: 1px solid #333;
+      border-radius: 12px;
+      padding: 0.75rem 1rem;
+      font: inherit;
+      font-size: clamp(0.875rem, 2vw, 1rem);
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    input:focus, select:focus {
+      outline: none;
+      border-color: #666;
+      background: #1a1a1a;
+    }
+
+    .resolution-inputs {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 0.75rem;
+      align-items: end;
+    }
+
+    .separator {
+      color: #666;
+      font-size: clamp(1rem, 3vw, 1.25rem);
+      padding-bottom: 0.75rem;
+      user-select: none;
+    }
+
+    .result-card {
+      background: #000;
+      color: #fff;
+      border: 1px solid #333;
+      border-radius: 16px;
+      padding: clamp(1rem, 3vw, 1.25rem);
+      display: grid;
+      gap: 0.75rem;
+    }
+
+    .result-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .result-label {
+      font-size: clamp(0.8125rem, 2vw, 0.875rem);
+      color: #666;
+    }
+
+    .result-value {
+      font-size: clamp(0.9375rem, 2.5vw, 1.125rem);
+      font-weight: 600;
+      color: #fff;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .divider {
+      height: 1px;
+      background: #222;
+      margin: 0.25rem 0;
+    }
+
+    .note {
+      font-size: clamp(0.75rem, 2vw, 0.8125rem);
+      color: #666;
+      line-height: 1.5;
+    }
+
+    @media (max-width: 400px) {
+      .resolution-inputs {
+        grid-template-columns: 1fr;
+      }
+
+      .separator {
+        display: none;
+      }
+    }
+  </style>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+  <main class="calculator">
+    <h1>GUI Scale Calculator</h1>
+
+    <div class="field-group">
+      <div class="field">
+        <label for="resolution">Resolution</label>
+        <div class="resolution-inputs">
+          <input type="number" id="width" min="300" max="7680" value="2560" step="1">
+          <span class="separator">×</span>
+          <input type="number" id="height" min="240" max="16384" value="1440" step="1">
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="guiScale">GUI Scale</label>
+        <select id="guiScale">
+          <option value="0">Auto</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+          <option value="5">5</option>
+          <option value="6" selected>6</option>
+          <option value="7">7</option>
+          <option value="8">8</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="result-card">
+      <div class="result-row">
+        <span class="result-label">Effective GUI Scale</span>
+        <span class="result-value" id="effectiveScale">6</span>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="result-row">
+        <span class="result-label">Scaled Resolution</span>
+        <span class="result-value" id="scaledResolution">426 × 240</span>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="result-row">
+        <span class="result-label">Percentage of Original</span>
+        <span class="result-value" id="percentage">16.67%</span>
+      </div>
+
+      <p class="note">
+        Auto GUI scale finds the maximum scale where scaled resolution ≥ 320 × 240
+      </p>
+    </div>
+  </main>
+
+  <script>
+    function computeGuiScale(requested, width, height) {
+      const targetScale = requested === 0 ? 1000 : requested;
+      let scale = 1;
+      while (scale < targetScale && width / (scale + 1) >= 320 && height / (scale + 1) >= 240) {
+        scale += 1;
+      }
+      return scale;
+    }
+
+    function calculate() {
+      const width = Math.max(300, Math.min(7680, parseInt(document.getElementById('width').value) || 1920));
+      const height = Math.max(240, Math.min(16384, parseInt(document.getElementById('height').value) || 1080));
+      const guiScale = parseInt(document.getElementById('guiScale').value) || 0;
+
+      const effectiveScale = computeGuiScale(guiScale, width, height);
+      const scaledWidth = Math.floor(width / effectiveScale);
+      const scaledHeight = Math.floor(height / effectiveScale);
+      const percentage = (100 / effectiveScale).toFixed(2);
+
+      document.getElementById('effectiveScale').textContent = effectiveScale;
+      document.getElementById('scaledResolution').textContent = `${scaledWidth} × ${scaledHeight}`;
+      document.getElementById('percentage').textContent = `${percentage}%`;
+    }
+
+    document.getElementById('width').addEventListener('input', calculate);
+    document.getElementById('height').addEventListener('input', calculate);
+    document.getElementById('guiScale').addEventListener('change', calculate);
+
+    calculate();
+  </script>
+</body>
+</html>
