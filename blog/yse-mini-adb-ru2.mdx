@@ -1,0 +1,160 @@
+---
+title: "Яндекс Станция Мини 1 / Мини 2 — получение ADB и shell"
+date: "2026-10-22"
+color: "cyan"
+tags: ["adb", "yandex-station", "emudhra", "hardware"]
+summary: "Как утечка сертификата eMudhra позволила перехватывать quasar.yandex.net, откатывать прошивку и включать root ADB на Станции Мини."
+---
+
+Эта заметка выросла из экспериментов с **Яндекс Станцией Мини 1** (`YandexStationMini_1C52`, Buildroot 2017.02, Amlogic AXG). Вся схема получения `root`-shell без вскрытия корпуса и пайки UART опирается на одну конкретную историю — **утечку сертификата eMudhra**.
+
+## При чём тут утечка eMudhra
+
+Чтобы колонка приняла подменённые ответы от `quasar.yandex.net` (будь то OTA-обновление или удалённая активация ADB), ей нужен TLS-сертификат, которому доверяет её системный trust store.
+
+После утечки приватных ключей / цепочки **eMudhra**, которые оказались в списке доверенных корневых центров сертификации на старых сборках Buildroot в Станции Мини, появилась возможность выпускать валидные для устройства сертификаты под `quasar.yandex.net`. Именно на этом и основан весь описываемый ниже метод:
+
+- Мы не модифицируем прошивку на лету и не ломаем проверку подписи OTA-архивов — колонка сама доверяет нашему MITM-серверу за счёт цепочки eMudhra.
+- Как только Яндекс обновил CA-бандл в свежей прошивке (`1.369.4.50`), колонка начала отбивать соединение с `TLSV1_ALERT_UNKNOWN_CA`. Поэтому если устройство уже обновилось, первый шаг — вернуть его на старую прошивку, где доверие ещё сохраняется.
+
+<Callout type="info" title="Проверенная база и артефакты">
+Тестировалось на прошивке `1.369.4.24.4711907614.20260928`: ADB по USB работает, `adb shell id` возвращает `uid=0(root)`, а сетевой порт `5555` по умолчанию закрыт.
+</Callout>
+
+Мой рабочий сервер и цепочка сертификатов на базе той самой схемы:
+- Сервер: [yse-quasar-server](https://snips.sh/f/CSoO_-118O/n/yse-quasar-server)
+- Leaf: [yse-quasar-leaf](https://snips.sh/f/oR_Kkahnbd/n/yse-quasar-leaf)
+- Chain: [yse-quasar-chain](https://snips.sh/f/Ghl_01GDql/n/yse-quasar-chain)
+- CA: [yse-aaa-ca](https://snips.sh/f/g1bsmU97Ep/n/yse-aaa-ca)
+
+---
+
+## Шаг 1. Даунгрейд Мини 1 (если уже прилетела 1.369.4.50)
+
+Если колонка успела обновиться до `1.369.4.50`, она больше не принимает цепочку eMudhra. Чтобы вернуть доверие к CA и серверную активацию ADB, нужно откатиться на проверенную `1.369.4.24`.
+
+### Factory reset
+
+Обычно последовательность такая: выключить питание, зажать кнопку отключения микрофона, подать питание и держать кнопку, пока индикатор не станет жёлтым, салатовым или зелёным. На разных ревизиях поведение чуть отличается — ориентируйтесь на [видео по factory reset в Telegram](https://t.me/c/4457409211/1710/8709).
+
+### Отдача целевой прошивки через `/check_updates`
+
+После сброса колонка откатывается на старую factory-прошивку, в которой CA из утечки всё ещё доверенный. Поднимаем DNS/TLS-перехват `quasar.yandex.net` и в ответ на `/check_updates` отдаём конкретную версию `1.369.4.24.4711907614.20260928` (метаданные взяты из архива прошивок):
+
+```json
+{
+  "hasUpdate": true,
+  "version": "1.369.4.24.4711907614.20260928",
+  "downloadUrl": "https://cdnriqbxswemmatxzibl.svc.cdn.yandex.net/yandexmini/ota/release/1f24cefc-d003-48ed-9e0c-27bccf95cef8/1.369.4.24.4711907614.20260928.zip",
+  "crc32": 3597538812,
+  "critical": true,
+  "fallbackUrl": "https://quasar.s3.yandex.net/yandexmini/ota/release/1f24cefc-d003-48ed-9e0c-27bccf95cef8/1.369.4.24.4711907614.20260928.zip",
+  "fallbackIp": "93.158.134.158",
+  "updateId": "149361"
+}
+```
+
+Сам `.zip` проксировать или трогать нельзя — устройство проверяет его подпись локально. Колонка сама скачает подписанный архив с CDN и обновится. Сразу после установки нужно отвечать `{"hasUpdate": false}` и заблокировать OTA, иначе она снова уйдёт на `1.369.4.50`.
+
+<Callout type="warning" title="Ограничение">
+На `1.369.4.50` factory reset возвращает старую прошивку и доверие к CA не во всех случаях, но на протестированной ревизии это сработало.
+</Callout>
+
+---
+
+## Шаг 2. Получаем root ADB на Мини 1
+
+Для подключения понадобится полноценный USB-кабель с линиями данных (не только питание) и `adb` из `platform-tools`.
+
+### Вариант A — серверная активация через `quasar.yandex.net`
+
+Когда TLS-перехват с доверенным сертификатом уже работает, достаточно передать колонке флаг включения `adbd` в двух эндпоинтах:
+
+1. В ответе `/glagol/device_list` добавляем в `config` устройства:
+```json
+"adbd": {
+  "remoteActivation": true,
+  "network": true
+}
+```
+
+2. В `/get_sync_info` отдаём то же самое в `system_config`:
+```json
+"system_config": {
+  "adbd": {
+    "remoteActivation": true,
+    "network": true
+  }
+}
+```
+
+Демон `maind` читает секцию `adbd` из конфигурации `quasmodrom` и фактически запускает:
+
+```sh
+/system/vendor/quasar/activate_adb.sh --quasmodrom activate
+```
+
+После этого появляется маркер `/data/quasar/activate_adb_quasmodrom`, а скрипт `/etc/init.d/S89usbgadget` поднимает USB-гаджет (RNDIS + functionfs ADB) и запускает `/usr/bin/adbd`. Остаётся подключиться по USB:
+
+```sh
+adb devices
+adb shell
+adb shell id
+```
+
+В проверенной сборке `id` сразу отдаёт `uid=0(root)`.
+
+### Вариант B — если root ADB уже есть
+
+Если USB ADB уже активен и нужно просто пересоздать состояние активации:
+
+```sh
+adb shell /system/vendor/quasar/activate_adb.sh --quasmodrom activate
+adb shell /etc/init.d/S89usbgadget start
+```
+
+Главное — не вызывать `deactivate` или `--all deactivate`, если не хотите сами себе отключить ADB.
+
+---
+
+## Как это устроено внутри
+
+Все ключевые скрипты и маркеры на Мини 1 лежат здесь:
+
+```text
+/system/vendor/quasar/activate_adb.sh
+/system/vendor/quasar/adb_options.inc
+/system/vendor/quasar/quasar.cfg
+/etc/init.d/S89usbgadget
+/system/vendor/quasar/onboot.sh
+/usr/bin/adbd
+```
+
+Синтаксис `adb_options.inc`:
+```text
+activate_adb.sh {--sound|--quasmodrom|--glagol|--all} [--network] {activate|deactivate|check}
+```
+
+Маркеры в `/data`:
+```text
+/data/quasar/activate_adb_sound
+/data/quasar/activate_adb_quasmodrom
+/data/quasar/activate_adb_glagol
+/data/quasar/activate_network_adb          # создаёт скрипт
+/data/quasar_activate_network_adb          # проверяет S89usbgadget
+```
+
+Логика `S89usbgadget` простая: если есть сетевой маркер, запускается `/usr/bin/adbd &`; если нет — поднимаются USB RNDIS + functionfs + `/usr/bin/adbd &`, а USB-интерфейс получает адрес `usb0 192.168.5.1`.
+
+---
+
+## Мини 1 vs Мини 2
+
+| | Станция Мини 1 | Станция Мини 2 |
+|---|---|---|
+| Путь активации | конфиг quasmodrom/glagol `adbd` + `activate_adb.sh` | eQuasar |
+| Поддержка eQuasar | Нет | Да |
+| Транспорт по умолчанию | USB functionfs / RNDIS | Сеть, TCP `5555` |
+| Сетевой `5555` | Не заработал | Обычный режим |
+| ADB-бинарник | `/usr/bin/adbd` | Android-окружение |
+| Восстановление | USB ADB + доверенный CA (eMudhra) | Повторный запуск eQuasar |
